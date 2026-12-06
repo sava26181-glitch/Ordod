@@ -1,0 +1,296 @@
+import os
+import asyncio
+import logging
+import aiohttp
+import uuid
+from aiohttp import web
+from aiogram import Bot, Dispatcher, types, F
+from aiogram.filters import CommandStart
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
+from aiogram.fsm.storage.memory import MemoryStorage
+from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, BufferedInputFile
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_application
+
+# --- НАСТРОЙКИ ---
+BOT_TOKEN = os.getenv("BOT_TOKEN", "ТВОЙ_ТОКЕН")
+ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
+
+# Render автоматически подставляет свой URL
+WEBHOOK_HOST = os.getenv("RENDER_EXTERNAL_URL", "https://твой-сайт.onrender.com")
+WEBHOOK_PATH = "/webhook"
+WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
+
+# Переменная для ссылки на картинку. Если ее нет, будет использоваться дефолтная.
+LOGO_URL = os.getenv("LOGO_URL", "https://raw.githubusercontent.com/твой_ник/твой_репо/main/logo.jpg")
+
+logging.basicConfig(level=logging.INFO)
+bot = Bot(token=BOT_TOKEN)
+dp = Dispatcher(storage=MemoryStorage())
+
+LOGO_BYTES = None
+deals = {}
+
+# --- СОСТОЯНИЯ ---
+class DealStates(StatesGroup):
+    choosing_type = State()
+    entering_price = State()
+    entering_desc = State()
+    entering_nft = State()
+    choosing_payout = State()
+
+# --- СКАЧИВАНИЕ ЛОГО ---
+async def download_logo():
+    global LOGO_BYTES
+    async with aiohttp.ClientSession() as session:
+        try:
+            async with session.get(LOGO_URL) as response:
+                if response.status == 200:
+                    LOGO_BYTES = await response.read()
+                    logging.info("Логотип успешно загружен.")
+                else:
+                    logging.error(f"Ошибка загрузки логотипа: {response.status}")
+        except Exception as e:
+            logging.error(f"Не удалось скачать логотип: {e}")
+
+# --- КЛАВИАТУРЫ ---
+def main_kb():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Создать сделку", callback_data="new_deal", style="success")
+    builder.button(text="Профиль", callback_data="profile", style="success")
+    builder.button(text="Вывод", callback_data="withdraw", style="success")
+    builder.button(text="Реквизиты", callback_data="requisites", style="success")
+    builder.button(text="Рефералы", callback_data="referrals", style="success")
+    builder.button(text="Язык", callback_data="language", style="success")
+    builder.button(text="Отзывы", callback_data="reviews", style="success")
+    builder.button(text="Поддержка", url="https://t.me/funpaymanagerr", style="success")
+    builder.adjust(1, 1, 2, 2, 1, 1)
+    return builder.as_markup()
+
+def cancel_kb():
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Назад", callback_data="back_menu", style="success")
+    return builder.as_markup()
+
+# --- ОТПРАВКА ---
+async def send_with_logo(chat_id, text, reply_markup=None, message_to_delete=None):
+    if message_to_delete:
+        try: await message_to_delete.delete()
+        except: pass
+
+    if LOGO_BYTES:
+        photo = BufferedInputFile(LOGO_BYTES, filename="logo.jpg")
+        try:
+            return await bot.send_photo(chat_id, photo, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+        except Exception as e:
+            logging.error(f"Ошибка фото: {e}")
+            
+    return await bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML")
+
+# --- МЕНЮ ---
+@dp.message(CommandStart())
+async def start_cmd(message: types.Message):
+    text = (
+        "<b>FunPay - Официальная ОТС-платформа</b>\n\n"
+        "<b>Мы предоставляем полностью автоматизированный сервис гаранта</b> для безопасного обмена цифровыми активами.\n\n"
+        "<b>Почему выбирают нас?</b>\n"
+        "<blockquote>• Средства блокируются в блокчейне - прозрачно и безопасно\n"
+        "• Автоматическая проверка оплаты и передачи товара\n"
+        "• Система рейтинга покупателей и продавцов\n"
+        "• Поддержка 24/7</blockquote>\n\n"
+        "Поддержка: @funpaymanagerr"
+    )
+    await send_with_logo(message.chat.id, text, reply_markup=main_kb(), message_to_delete=message)
+
+@dp.callback_query(F.data == "back_menu")
+async def back_menu(callback: types.CallbackQuery, state: FSMContext):
+    await state.clear()
+    text = "<b>FunPay - Официальная ОТС-платформа</b>\n\nВыберите действие:"
+    await send_with_logo(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message)
+    await callback.answer()
+
+# --- СОЗДАНИЕ СДЕЛКИ ---
+@dp.callback_query(F.data == "new_deal")
+async def new_deal(callback: types.CallbackQuery, state: FSMContext):
+    text = "<b>Что вы хотите продать/купить?</b>"
+    builder = InlineKeyboardBuilder()
+    builder.button(text="NFT", callback_data="type_NFT", style="success")
+    builder.button(text="Криптовалюта", callback_data="type_CRYPTO", style="success")
+    builder.button(text="Звёзды", callback_data="type_STARS", style="success")
+    builder.button(text="Назад", callback_data="back_menu", style="success")
+    builder.adjust(1, 1, 1, 1)
+    
+    await state.set_state(DealStates.choosing_type)
+    await send_with_logo(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message)
+    await callback.answer()
+
+@dp.callback_query(DealStates.choosing_type, F.data.startswith("type_"))
+async def choose_type(callback: types.CallbackQuery, state: FSMContext):
+    item_type = callback.data.split("_")[1]
+    await state.update_data(item_type=item_type)
+    
+    text = f"Товар: <b>{item_type}</b>\n\nВведите цену числом (например: 100.5):"
+    await state.set_state(DealStates.entering_price)
+    await send_with_logo(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message)
+    await callback.answer()
+
+@dp.message(DealStates.entering_price)
+async def enter_price(message: types.Message, state: FSMContext):
+    await state.update_data(price=message.text)
+    text = "Введите описание того, что вы продаете/покупаете:"
+    await state.set_state(DealStates.entering_desc)
+    await send_with_logo(message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=message)
+
+@dp.message(DealStates.entering_desc)
+async def enter_desc(message: types.Message, state: FSMContext):
+    await state.update_data(desc=message.text)
+    text = "Отправьте ссылку на NFT (например: t.me/nft/PlushPepe-1):"
+    await state.set_state(DealStates.entering_nft)
+    await send_with_logo(message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=message)
+
+@dp.message(DealStates.entering_nft)
+async def enter_nft(message: types.Message, state: FSMContext):
+    await state.update_data(nft=message.text)
+    text = "<b>Выберите метод получения оплаты:</b>"
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="На TON-кошелек", callback_data="payout_TON", style="success")
+    builder.button(text="Карта(РФ)", callback_data="payout_CARD", style="success")
+    builder.button(text="Звезды", callback_data="payout_STARS", style="success")
+    builder.button(text="Назад", callback_data="back_menu", style="success")
+    builder.adjust(1, 1, 1, 1)
+    
+    await state.set_state(DealStates.choosing_payout)
+    await send_with_logo(message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=message)
+
+@dp.callback_query(DealStates.choosing_payout, F.data.startswith("payout_"))
+async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
+    payout = callback.data.split("_")[1]
+    data = await state.get_data()
+    deal_id = str(uuid.uuid4())[:8]
+    
+    deals[deal_id] = {
+        "seller": callback.from_user.username,
+        "type": data['item_type'],
+        "price": data['price'],
+        "desc": data['desc'],
+        "nft": data['nft'],
+        "payout": payout
+    }
+    
+    text = (
+        "<b>Сделка создана!</b>\n\n"
+        f"Тип товара: {data['item_type']}\n"
+        f"Цена: {data['price']} TON\n"
+        f"Описание: {data['desc']}\n\n"
+        f"Ссылка для покупателя:\n"
+        f"https://t.me/FunPayofficial_bot?start={deal_id}"
+    )
+    
+    await state.clear()
+    await send_with_logo(callback.message.chat.id, text, message_to_delete=callback.message)
+    await callback.answer()
+
+# --- ПЕРЕХОД ПОКУПАТЕЛЯ ---
+@dp.message(CommandStart(deep_link=True))
+async def buyer_start(message: types.Message, command: types.CommandStart):
+    deal_id = command.args
+    if deal_id not in deals:
+        await message.answer("Сделка не найдена.")
+        return
+        
+    deal = deals[deal_id]
+    text = (
+        f"<b>Информация о сделке #{deal_id}</b>\n\n"
+        f"Вы покупатель в сделке.\n"
+        f"Продавец: @{deal['seller']}\n"
+        f"• Успешные сделки: 0\n\n"
+        f"• Вы покупаете: Тип товара: {deal['type']}\n"
+        f"Описание: {deal['desc']}\n\n"
+        f"Адрес для оплаты (TON):\n"
+        f"<code>UQDD0gDdYfjmbNmkH2O0SswgL3PWzADfDuYHQ-wDq3xHG1ae</code>\n\n"
+        f"Сумма к оплате: {deal['price']} TON\n"
+        f"Комментарий (memo): <code>{deal_id}</code>\n\n"
+        f"После оплаты ожидайте подтверждения администратором."
+    )
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Написать продавцу", url=f"https://t.me/{deal['seller']}", style="success")
+    builder.button(text="Оплатить с баланса", callback_data=f"fake_pay_{deal_id}", style="success")
+    builder.adjust(1, 1)
+    
+    await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+
+# --- ФЕЙКОВАЯ ОПЛАТА ---
+@dp.callback_query(F.data.startswith("fake_pay_"))
+async def fake_pay(callback: types.CallbackQuery):
+    deal_id = callback.data.split("_")[2]
+    
+    await callback.message.edit_text(
+        f"<b>Оплата по сделке #{deal_id} зачислена на гарант-счет!</b>\n\n"
+        f"Администратор подтвердил получение средств.\n"
+        f"<b>Продавец @{deals[deal_id]['seller']}</b>, передавайте предмет на @EasyNFTSreciever.\n\n"
+        f"После передачи, нажмите кнопку ниже.",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")]
+        ])
+    )
+    
+    if ADMIN_ID:
+        try: await bot.send_message(ADMIN_ID, f"Лог: жертва нажала 'Оплатить' в сделке {deal_id}.")
+        except: pass
+    await callback.answer()
+
+@dp.callback_query(F.data.startswith("complete_"))
+async def complete_deal(callback: types.CallbackQuery):
+    await callback.message.edit_text(
+        "<b>Сделка успешно завершена!</b>\n\nСредства переведены продавцу. Спасибо за использование FunPay!",
+        parse_mode="HTML",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Назад", callback_data="back_menu", style="success")]
+        ])
+    )
+    await callback.answer()
+
+# --- ПРОЧЕЕ ---
+@dp.callback_query(F.data == "profile")
+async def profile_cb(callback: types.CallbackQuery):
+    text = (
+        "<b>Твой профиль</b>\n\n"
+        f"Никнейм: @{callback.from_user.username or 'hidden'}\n"
+        f"ID: <code>{callback.from_user.id}</code>\n"
+        "Статус: Верифицирован\n"
+        "Баланс: <b>250 TON</b>\n"
+        "Сделок: 1"
+    )
+    await send_with_logo(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message)
+    await callback.answer()
+
+@dp.callback_query(F.data.in_({"withdraw", "requisites", "referrals", "language", "reviews"}))
+async def stub_cb(callback: types.CallbackQuery):
+    await callback.answer("В разработке...", show_alert=True)
+
+# --- WEBHOOK ---
+async def on_startup(bot: Bot):
+    await download_logo()
+    await bot.set_webhook(WEBHOOK_URL)
+    print(f"Webhook set to {WEBHOOK_URL}")
+
+async def main():
+    dp.startup.register(on_startup)
+    app = web.Application()
+    webhook_requests_handler = SimpleRequestHandler(dispatcher=dp, bot=bot)
+    webhook_requests_handler.register(app, path=WEBHOOK_PATH)
+    setup_application(app, dp, bot=bot)
+    
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", 8080)))
+    await site.start()
+    print(f"Server started on port {os.getenv('PORT', 8080)}")
+    await asyncio.Event().wait()
+
+if __name__ == "__main__":
+    asyncio.run(main())
