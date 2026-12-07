@@ -109,7 +109,6 @@ async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=No
                 return msg
             except Exception as e:
                 logging.error(f"Ошибка анимации: {e}")
-                # Фолбэк на обычное видео, если анимация не прошла
                 try:
                     msg = await bot.send_video(chat_id, video=BufferedInputFile(LOGO_BYTES, filename="logo.mp4"), caption=text, reply_markup=reply_markup, parse_mode="HTML")
                     if state: await state.update_data(bot_msg_id=msg.message_id)
@@ -431,15 +430,13 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
             f"<b>Оплата по сделке #{deal_id} зачислена на гарант-счет!</b>\n\n"
             f"Администратор подтвердил получение средств.\n"
             f"<b>Продавец @{deal['seller']}</b>, передавайте предмет на {RECEIVER_NFT}.\n\n"
-            f"После передачи, нажмите кнопку ниже."
+            f"Ожидайте подтверждения передачи от продавца."
         )
-        builder = InlineKeyboardBuilder()
-        builder.button(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")
         
-        # Покупателю
-        await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message)
+        # Покупателю отправляем БЕЗ кнопки
+        await send_with_media(callback.message.chat.id, text, reply_markup=None, message_to_delete=callback.message)
         
-        # Уведомление продавцу
+        # Уведомление продавцу С КНОПКОЙ
         if 'seller_id' in deal:
             try:
                 seller_text = (
