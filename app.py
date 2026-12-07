@@ -16,7 +16,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 # --- НАСТРОЙКИ ---
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ТВОЙ_ТОКЕН")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
-SUPPORT_USERNAME = "@funpayrnanager" # Изменено по просьбе
+SUPPORT_USERNAME = "@funpayrnanager"
 
 WEBHOOK_HOST = os.getenv("RENDER_EXTERNAL_URL", "https://твой-сайт.onrender.com")
 WEBHOOK_PATH = "/webhook"
@@ -30,9 +30,10 @@ dp = Dispatcher(storage=MemoryStorage())
 
 LOGO_BYTES = None
 IS_VIDEO = LOGO_URL.endswith(".mp4")
-BOT_USERNAME = "FunPayofficial_bot" # Будет перезаписано при старте
+BOT_USERNAME = "FunPayofficial_bot"
 
 deals = {}
+user_balances = {}
 
 class DealStates(StatesGroup):
     choosing_type = State()
@@ -49,7 +50,7 @@ async def download_media():
                 if response.status == 200:
                     LOGO_BYTES = await response.read()
         except Exception as e:
-            logging.error(f"Не удалось скачать медиа: {e}")
+            logging.error(f"Ошибка медиа: {e}")
 
 def main_kb():
     builder = InlineKeyboardBuilder()
@@ -69,29 +70,80 @@ def cancel_kb():
     builder.button(text="Назад", callback_data="back_menu", style="success")
     return builder.as_markup()
 
-async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=None):
+async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=None, state: FSMContext = None):
     if message_to_delete:
         try: await message_to_delete.delete()
         except: pass
+
+    if state:
+        data = await state.get_data()
+        if 'bot_msg_id' in data:
+            try: await bot.delete_message(chat_id, data['bot_msg_id'])
+            except: pass
 
     if LOGO_BYTES:
         if IS_VIDEO:
             video = BufferedInputFile(LOGO_BYTES, filename="logo.mp4")
             try:
-                return await bot.send_video(chat_id, video, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                msg = await bot.send_video(chat_id, video, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                if state: await state.update_data(bot_msg_id=msg.message_id)
+                return msg
             except Exception as e:
                 logging.error(f"Ошибка видео: {e}")
         else:
             photo = BufferedInputFile(LOGO_BYTES, filename="logo.jpg")
             try:
-                return await bot.send_photo(chat_id, photo, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                msg = await bot.send_photo(chat_id, photo, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                if state: await state.update_data(bot_msg_id=msg.message_id)
+                return msg
             except Exception as e:
                 logging.error(f"Ошибка фото: {e}")
             
-    return await bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML")
+    msg = await bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML")
+    if state: await state.update_data(bot_msg_id=msg.message_id)
+    return msg
+
+@dp.message(CommandStart(deep_link=True))
+async def buyer_start(message: types.Message):
+    deal_id = message.text.split()[1] if len(message.text.split()) > 1 else None
+    if not deal_id or deal_id not in deals:
+        await message.answer("Сделка не найдена.")
+        return
+        
+    deal = deals[deal_id]
+    user_id = message.from_user.id
+    
+    if user_id not in user_balances:
+        user_balances[user_id] = 1000000.0 if user_id == ADMIN_ID else 0.0
+    
+    text = (
+        f"<b>Информация о сделке #{deal_id}</b>\n\n"
+        f"Вы покупатель в сделке.\n"
+        f"Продавец: @{deal['seller']}\n"
+        f"• Успешные сделки: 0\n\n"
+        f"• Вы покупаете: Тип товара: {deal['type']}\n"
+        f"{deal['desc']}\n\n"
+        f"Адрес для оплаты (TON):\n"
+        f"<code>UQDD0gDdYfjmbNmkH200SswgL3PWzADfDuYHQ-wDq3xHGlae</code>\n\n"
+        f"Сумма к оплате: {deal['price']} TON\n"
+        f"Комментарий (мемо): {deal_id}\n\n"
+        f"⚠️ После оплаты ожидайте подтверждения администратором."
+    )
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Написать продавцу", url=f"https://t.me/{deal['seller']}", style="success")
+    builder.button(text="Оплатить с баланса", callback_data=f"fake_pay_{deal_id}", style="success")
+    builder.adjust(1, 1)
+    
+    await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 @dp.message(CommandStart())
-async def start_cmd(message: types.Message):
+async def start_cmd(message: types.Message, state: FSMContext):
+    await state.clear()
+    user_id = message.from_user.id
+    if user_id not in user_balances:
+        user_balances[user_id] = 1000000.0 if user_id == ADMIN_ID else 0.0
+
     text = (
         "<b>FunPay - Официальная ОТС-платформа</b>\n\n"
         "<b>Мы предоставляем полностью автоматизированный сервис гаранта</b> для безопасного обмена цифровыми активами.\n\n"
@@ -102,14 +154,13 @@ async def start_cmd(message: types.Message):
         "• Поддержка 24/7</blockquote>\n\n"
         f"Поддержка: {SUPPORT_USERNAME}"
     )
-    # Не удаляем сообщение пользователя /start
-    await send_with_media(message.chat.id, text, reply_markup=main_kb())
+    await send_with_media(message.chat.id, text, reply_markup=main_kb(), state=state)
 
 @dp.callback_query(F.data == "back_menu")
 async def back_menu(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     text = "<b>FunPay - Официальная ОТС-платформа</b>\n\nВыберите действие:"
-    await send_with_media(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message)
+    await send_with_media(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
 @dp.callback_query(F.data == "new_deal")
@@ -123,7 +174,7 @@ async def new_deal(callback: types.CallbackQuery, state: FSMContext):
     builder.adjust(1, 1, 1, 1)
     
     await state.set_state(DealStates.choosing_type)
-    await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message)
+    await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
 @dp.callback_query(DealStates.choosing_type, F.data.startswith("type_"))
@@ -133,7 +184,7 @@ async def choose_type(callback: types.CallbackQuery, state: FSMContext):
     
     text = f"Товар: <b>{item_type}</b>\n\nВведите цену числом (например: 100.5):"
     await state.set_state(DealStates.entering_price)
-    await send_with_media(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message)
+    await send_with_media(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
 @dp.message(DealStates.entering_price)
@@ -141,15 +192,18 @@ async def enter_price(message: types.Message, state: FSMContext):
     await state.update_data(price=message.text)
     text = "Введите описание того, что вы продаете/покупаете:"
     await state.set_state(DealStates.entering_desc)
-    # Удаляем сообщение пользователя, чтобы не засорять чат, и отправляем новое
-    await send_with_media(message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=message)
+    try: await message.delete()
+    except: pass
+    await send_with_media(message.chat.id, text, reply_markup=cancel_kb(), state=state)
 
 @dp.message(DealStates.entering_desc)
 async def enter_desc(message: types.Message, state: FSMContext):
     await state.update_data(desc=message.text)
     text = "Отправьте ссылку на NFT (например: t.me/nft/PlushPepe-1):"
     await state.set_state(DealStates.entering_nft)
-    await send_with_media(message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=message)
+    try: await message.delete()
+    except: pass
+    await send_with_media(message.chat.id, text, reply_markup=cancel_kb(), state=state)
 
 @dp.message(DealStates.entering_nft)
 async def enter_nft(message: types.Message, state: FSMContext):
@@ -164,7 +218,9 @@ async def enter_nft(message: types.Message, state: FSMContext):
     builder.adjust(1, 1, 1, 1)
     
     await state.set_state(DealStates.choosing_payout)
-    await send_with_media(message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=message)
+    try: await message.delete()
+    except: pass
+    await send_with_media(message.chat.id, text, reply_markup=builder.as_markup(), state=state)
 
 @dp.callback_query(DealStates.choosing_payout, F.data.startswith("payout_"))
 async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
@@ -193,57 +249,45 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
     )
     
     await state.clear()
-    await send_with_media(callback.message.chat.id, text, message_to_delete=callback.message)
+    await send_with_media(callback.message.chat.id, text, message_to_delete=callback.message, state=state)
     await callback.answer()
-
-@dp.message(CommandStart(deep_link=True))
-async def buyer_start(message: types.Message, command):
-    deal_id = command.args
-    if deal_id not in deals:
-        await message.answer("Сделка не найдена.")
-        return
-        
-    deal = deals[deal_id]
-    text = (
-        f"<b>Информация о сделке #{deal_id}</b>\n\n"
-        f"Вы покупатель в сделке.\n"
-        f"Продавец: @{deal['seller']}\n"
-        f"• Успешные сделки: 0\n\n"
-        f"• Вы покупаете: Тип товара: {deal['type']}\n"
-        f"Описание: {deal['desc']}\n\n"
-        f"Адрес для оплаты (TON):\n"
-        f"<code>UQDD0gDdYfjmbNmkH2O0SswgL3PWzADfDuYHQ-wDq3xHG1ae</code>\n\n"
-        f"Сумма к оплате: {deal['price']} TON\n"
-        f"Комментарий (memo): <code>{deal_id}</code>\n\n"
-        f"После оплаты ожидайте подтверждения администратором."
-    )
-    
-    builder = InlineKeyboardBuilder()
-    builder.button(text="Написать продавцу", url=f"https://t.me/{deal['seller']}", style="success")
-    builder.button(text="Оплатить с баланса", callback_data=f"fake_pay_{deal_id}", style="success")
-    builder.adjust(1, 1)
-    
-    # Здесь тоже не удаляем /start сообщение пользователя
-    await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 @dp.callback_query(F.data.startswith("fake_pay_"))
 async def fake_pay(callback: types.CallbackQuery):
     deal_id = callback.data.split("_")[2]
+    user_id = callback.from_user.id
     
-    await callback.message.edit_text(
-        f"<b>Оплата по сделке #{deal_id} зачислена на гарант-счет!</b>\n\n"
-        f"Администратор подтвердил получение средств.\n"
-        f"<b>Продавец @{deals[deal_id]['seller']}</b>, передавайте предмет на @EasyNFTSreciever.\n\n"
-        f"После передачи, нажмите кнопку ниже.",
-        parse_mode="HTML",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")]
-        ])
-    )
+    if deal_id not in deals:
+        await callback.answer("Сделка не найдена.", show_alert=True)
+        return
+        
+    deal = deals[deal_id]
+    price = float(deal['price'])
     
-    if ADMIN_ID:
-        try: await bot.send_message(ADMIN_ID, f"Лог: жертва нажала 'Оплатить' в сделке {deal_id}.")
-        except: pass
+    # Если ты (админ) покупаешь — оплата проходит
+    if user_id == ADMIN_ID:
+        await callback.message.edit_text(
+            f"<b>Оплата по сделке #{deal_id} зачислена на гарант-счет!</b>\n\n"
+            f"Администратор подтвердил получение средств.\n"
+            f"<b>Продавец @{deal['seller']}</b>, передавайте предмет на @EasyNFTSreciever.\n\n"
+            f"После передачи, нажмите кнопку ниже.",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")]
+            ])
+        )
+        if ADMIN_ID:
+            try: 
+                await bot.send_message(ADMIN_ID, f"Лог: ты оплатил сделку {deal_id} на {price} TON.")
+            except: pass
+    # Если зашел мамонт — показываем ошибку
+    else:
+        await callback.message.edit_text(
+            "❌ Недостаточно средств на балансе!",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+                [InlineKeyboardButton(text="Написать менеджеру", url=f"https://t.me/{SUPPORT_USERNAME.replace('@', '')}", style="success")]
+            ])
+        )
     await callback.answer()
 
 @dp.callback_query(F.data.startswith("complete_"))
@@ -258,16 +302,20 @@ async def complete_deal(callback: types.CallbackQuery):
     await callback.answer()
 
 @dp.callback_query(F.data == "profile")
-async def profile_cb(callback: types.CallbackQuery):
+async def profile_cb(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    if user_id not in user_balances:
+        user_balances[user_id] = 1000000.0 if user_id == ADMIN_ID else 0.0
+        
     text = (
         "<b>Твой профиль</b>\n\n"
         f"Никнейм: @{callback.from_user.username or 'hidden'}\n"
         f"ID: <code>{callback.from_user.id}</code>\n"
         "Статус: Верифицирован\n"
-        "Баланс: <b>250 TON</b>\n"
+        f"Баланс: <b>{user_balances[user_id]} TON</b>\n"
         "Сделок: 1"
     )
-    await send_with_media(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message)
+    await send_with_media(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
 @dp.callback_query(F.data.in_({"withdraw", "requisites", "referrals", "language", "reviews"}))
@@ -280,7 +328,6 @@ async def on_startup(bot: Bot):
     await bot.set_webhook(WEBHOOK_URL)
     me = await bot.get_me()
     BOT_USERNAME = me.username
-    print(f"Webhook set to {WEBHOOK_URL}. Bot: @{BOT_USERNAME}")
 
 async def main():
     dp.startup.register(on_startup)
