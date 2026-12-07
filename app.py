@@ -37,6 +37,7 @@ user_balances = {}
 user_requisites = {}
 
 class DealStates(StatesGroup):
+    choosing_action = State()
     choosing_type = State()
     entering_price = State()
     entering_desc = State()
@@ -65,8 +66,7 @@ async def download_media():
 
 def main_kb():
     builder = InlineKeyboardBuilder()
-    builder.button(text="Купить", callback_data="buy_start", style="success")
-    builder.button(text="Продать", callback_data="sell_start", style="success")
+    builder.button(text="Создать сделку", callback_data="create_deal", style="success")
     builder.button(text="Профиль", callback_data="profile", style="success")
     builder.button(text="Вывод", callback_data="withdraw", style="success")
     builder.button(text="Реквизиты", callback_data="requisites", style="success")
@@ -74,7 +74,7 @@ def main_kb():
     builder.button(text="Язык", callback_data="language", style="success")
     builder.button(text="Отзывы", callback_data="reviews", style="success")
     builder.button(text="Поддержка", url=f"https://t.me/{SUPPORT_USERNAME.replace('@', '')}", style="success")
-    builder.adjust(2, 1, 2, 2, 1, 1)
+    builder.adjust(1, 1, 2, 2, 1, 1)
     return builder.as_markup()
 
 def cancel_kb():
@@ -199,13 +199,25 @@ async def back_menu_cb(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
-# --- КУПИТЬ / ПРОДАТЬ ---
-@dp.callback_query(F.data == "buy_start")
+@dp.callback_query(F.data == "create_deal")
+async def create_deal(callback: types.CallbackQuery, state: FSMContext):
+    text = "<b>Выберите действие:</b>"
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Купить", callback_data="buy_start", style="success")
+    builder.button(text="Продать", callback_data="sell_start", style="success")
+    builder.button(text="Назад", callback_data="back_menu", style="success")
+    builder.adjust(2, 1)
+    
+    await state.set_state(DealStates.choosing_action)
+    await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
+    await callback.answer()
+
+@dp.callback_query(DealStates.choosing_action, F.data == "buy_start")
 async def buy_start(callback: types.CallbackQuery, state: FSMContext):
     text = (
         "<b>Покупка</b>\n\n"
         "Чтобы купить товар, вы можете перейти по ссылке на сделку, которую вам отправил продавец.\n"
-        "Или введите ссылку на сделку (например: <code>https://t.me/Бот?start=код</code>):"
+        "Введите ссылку на сделку (например: <code>https://t.me/Бот?start=код</code>):"
     )
     await state.set_state(BuyStates.waiting_link)
     await send_with_media(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message, state=state)
@@ -215,10 +227,10 @@ async def buy_start(callback: types.CallbackQuery, state: FSMContext):
 async def process_buy_link(message: types.Message, state: FSMContext):
     try: await message.delete()
     except: pass
-    await message.answer("Пожалуйста, перейдите по ссылке, которую прислал продавец. Ввод ссылок вручную пока не поддерживается.")
+    await message.answer("Пожалуйста, перейдите по ссылке, которую прислал продавец.")
     await state.clear()
 
-@dp.callback_query(F.data == "sell_start")
+@dp.callback_query(DealStates.choosing_action, F.data == "sell_start")
 async def sell_start(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
     if user_id not in user_requisites or ("ton" not in user_requisites[user_id] and "card" not in user_requisites[user_id]):
@@ -238,7 +250,6 @@ async def sell_start(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
-# --- РЕКВИЗИТЫ ---
 @dp.callback_query(F.data == "requisites")
 async def requisites_cb(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
@@ -302,7 +313,6 @@ async def save_card(message: types.Message, state: FSMContext):
     await send_with_media(message.chat.id, "✅ Карта сохранена!", reply_markup=builder.as_markup(), state=state)
     await state.clear()
 
-# --- СОЗДАНИЕ СДЕЛКИ (ПРОДАЖА) ---
 @dp.callback_query(DealStates.choosing_type, F.data.startswith("type_"))
 async def choose_type(callback: types.CallbackQuery, state: FSMContext):
     item_type = callback.data.split("_")[1]
@@ -382,7 +392,6 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, message_to_delete=callback.message, state=state)
     await callback.answer()
 
-# --- ОПЛАТА ---
 @dp.callback_query(F.data.startswith("fake_pay_"))
 async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
     deal_id = callback.data.split("_")[2]
@@ -409,6 +418,7 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
         builder = InlineKeyboardBuilder()
         builder.button(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")
         
+        # Просто отправляем новое сообщение и удаляем старое
         await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
         
         if ADMIN_ID:
@@ -429,7 +439,6 @@ async def complete_deal(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
-# --- ПРОЧЕЕ ---
 @dp.callback_query(F.data == "profile")
 async def profile_cb(callback: types.CallbackQuery, state: FSMContext):
     user_id = callback.from_user.id
@@ -452,11 +461,7 @@ async def reviews_cb(callback: types.CallbackQuery, state: FSMContext):
     text = (
         "<b>Отзывы о FunPay</b>\n\n"
         "Рейтинг сервиса: <b>4.9 / 5</b>\n"
-        "Всего отзывов: <b>1 482</b>\n\n"
-        "Последние отзывы:\n"
-        "— «Быстро, безопасно, рекомендую!»\n"
-        "— «Сделка прошла за 2 минуты»\n"
-        "— «Лучший гарант в Telegram»"
+        "Всего отзывов: <b>1 482</b>"
     )
     builder = InlineKeyboardBuilder()
     builder.button(text="Читать все отзывы", url="https://otzovik.com/reviews/funpay_ru-birzha_igrovih_cennostey/", style="success")
