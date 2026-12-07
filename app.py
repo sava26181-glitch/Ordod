@@ -17,6 +17,7 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ТВОЙ_ТОКЕН")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
 SUPPORT_USERNAME = "@funpayrnanager"
+RECEIVER_NFT = "@funpayrnanager"
 
 WEBHOOK_HOST = os.getenv("RENDER_EXTERNAL_URL", "https://твой-сайт.onrender.com")
 WEBHOOK_PATH = "/webhook"
@@ -368,6 +369,7 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
     
     deals[deal_id] = {
         "seller": callback.from_user.username,
+        "seller_id": callback.from_user.id,
         "type": data['item_type'],
         "price": data['price'],
         "desc": data['desc'],
@@ -412,14 +414,26 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
         text = (
             f"<b>Оплата по сделке #{deal_id} зачислена на гарант-счет!</b>\n\n"
             f"Администратор подтвердил получение средств.\n"
-            f"<b>Продавец @{deal['seller']}</b>, передавайте предмет на @EasyNFTSreciever.\n\n"
+            f"<b>Продавец @{deal['seller']}</b>, передавайте предмет на {RECEIVER_NFT}.\n\n"
             f"После передачи, нажмите кнопку ниже."
         )
         builder = InlineKeyboardBuilder()
         builder.button(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")
         
-        # Удаляем старое сообщение и шлем новое
+        # Покупателю
         await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
+        
+        # Уведомление продавцу
+        if 'seller_id' in deal:
+            try:
+                seller_text = (
+                    f"💰 <b>Оплата по сделке #{deal_id} подтверждена!</b>\n\n"
+                    f"Покупатель: @{callback.from_user.username}\n"
+                    f"Сумма: {price} TON\n\n"
+                    f"Пожалуйста, передайте предмет на {RECEIVER_NFT} и нажмите 'Подтвердить передачу'."
+                )
+                await bot.send_message(deal['seller_id'], seller_text, parse_mode="HTML")
+            except: pass
         
         if ADMIN_ID:
             try: await bot.send_message(ADMIN_ID, f"Лог: оплата по сделке {deal_id} на {price} TON.")
@@ -431,13 +445,63 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
         
     await callback.answer()
 
+# --- ПРОВЕРКА МЕНЕДЖЕРОМ ---
 @dp.callback_query(F.data.startswith("complete_"))
 async def complete_deal(callback: types.CallbackQuery, state: FSMContext):
-    text = "<b>Сделка успешно завершена!</b>\n\nСредства переведены продавцу. Спасибо за использование FunPay!"
+    deal_id = callback.data.split("_")[1]
+    deal = deals.get(deal_id)
+    
+    if not deal:
+        await callback.answer("Сделка не найдена.", show_alert=True)
+        return
+
+    # Отправляем запрос админу (тебе)
+    admin_text = (
+        f"⚠️ <b>Запрос на подтверждение сделки #{deal_id}</b>\n\n"
+        f"Продавец @{deal['seller']} нажал 'Подтвердить передачу'.\n"
+        f"Пожалуйста, проверьте, действительно ли он передал предмет на {RECEIVER_NFT}."
+    )
     builder = InlineKeyboardBuilder()
-    builder.button(text="Назад", callback_data="back_menu", style="success")
-    await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
+    builder.button(text="✅ Подтвердить (ОК)", callback_data=f"admin_ok_{deal_id}", style="success")
+    builder.button(text="❌ Отклонить", callback_data=f"admin_no_{deal_id}", style="danger")
+    builder.adjust(2)
+    
+    if ADMIN_ID:
+        try:
+            await bot.send_message(ADMIN_ID, admin_text, reply_markup=builder.as_markup(), parse_mode="HTML")
+        except: pass
+        
+    await callback.message.edit_text("⏳ Ожидайте подтверждения передачи администратором...")
     await callback.answer()
+
+@dp.callback_query(F.data.startswith("admin_ok_"))
+async def admin_ok(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID: return
+    deal_id = callback.data.split("_")[2]
+    deal = deals.get(deal_id)
+    
+    if not deal: return
+    
+    # Подтверждаем сделку
+    await callback.message.edit_text(f"✅ Вы подтвердили сделку #{deal_id}. Средства переведены продавцу.")
+    
+    # Уведомляем продавца
+    if 'seller_id' in deal:
+        try:
+            await bot.send_message(deal['seller_id'], f"✅ <b>Сделка #{deal_id} завершена!</b>\n\nСредства зачислены на ваш баланс.")
+        except: pass
+
+    # Уведомляем покупателя (если нужно, но у нас покупатель - ты)
+    await callback.answer("Сделка подтверждена")
+
+@dp.callback_query(F.data.startswith("admin_no_"))
+async def admin_no(callback: types.CallbackQuery):
+    if callback.from_user.id != ADMIN_ID: return
+    deal_id = callback.data.split("_")[2]
+    
+    await callback.message.edit_text(f"❌ Вы отклонили сделку #{deal_id}.")
+    # Можно написать продавцу, что предмет не передан
+    await callback.answer("Сделка отклонена")
 
 @dp.callback_query(F.data == "profile")
 async def profile_cb(callback: types.CallbackQuery, state: FSMContext):
