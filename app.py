@@ -32,10 +32,9 @@ LOGO_BYTES = None
 IS_VIDEO = LOGO_URL.endswith(".mp4")
 BOT_USERNAME = "FunPayofficial_bot"
 
-# БАЗА ДАННЫХ
 deals = {}
-user_balances = {}  # user_id -> float
-user_requisites = {} # user_id -> {"ton": "...", "card": "..."}
+user_balances = {}
+user_requisites = {}
 
 class DealStates(StatesGroup):
     choosing_type = State()
@@ -50,7 +49,6 @@ class ReqStates(StatesGroup):
 
 class AdminState(StatesGroup):
     waiting_id = State()
-    waiting_amount = State()
 
 async def download_media():
     global LOGO_BYTES
@@ -113,7 +111,7 @@ async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=No
     if state: await state.update_data(bot_msg_id=msg.message_id)
     return msg
 
-# --- АДМИН КОМАНДЫ ---
+# --- АДМИН ---
 @dp.message(Command("addbalance"))
 async def cmd_add_balance(message: types.Message, state: FSMContext):
     if message.from_user.id != ADMIN_ID: return
@@ -190,7 +188,7 @@ async def start_cmd(message: types.Message, state: FSMContext):
     await send_with_media(message.chat.id, text, reply_markup=main_kb(), state=state)
 
 @dp.callback_query(F.data == "back_menu")
-async def back_menu(callback: types.CallbackQuery, state: FSMContext):
+async def back_menu_cb(callback: types.CallbackQuery, state: FSMContext):
     await state.clear()
     text = "<b>FunPay - Официальная ОТС-платформа</b>\n\nВыберите действие:"
     await send_with_media(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message, state=state)
@@ -229,8 +227,11 @@ async def save_ton(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
     if user_id not in user_requisites: user_requisites[user_id] = {}
     user_requisites[user_id]["ton"] = message.text
-    await message.answer("✅ TON-кошелек сохранен!")
-    await back_menu(message, state)
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="В меню", callback_data="back_menu", style="success")
+    await message.answer("✅ TON-кошелек сохранен!", reply_markup=builder.as_markup())
+    await state.clear()
 
 @dp.callback_query(F.data == "set_card")
 async def set_card(callback: types.CallbackQuery, state: FSMContext):
@@ -243,8 +244,11 @@ async def save_card(message: types.Message, state: FSMContext):
     user_id = message.from_user.id
     if user_id not in user_requisites: user_requisites[user_id] = {}
     user_requisites[user_id]["card"] = message.text
-    await message.answer("✅ Карта сохранена!")
-    await back_menu(message, state)
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="В меню", callback_data="back_menu", style="success")
+    await message.answer("✅ Карта сохранена!", reply_markup=builder.as_markup())
+    await state.clear()
 
 # --- СОЗДАНИЕ СДЕЛКИ ---
 @dp.callback_query(F.data == "new_deal")
