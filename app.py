@@ -5,7 +5,7 @@ import aiohttp
 import uuid
 from aiohttp import web
 from aiogram import Bot, Dispatcher, types, F
-from aiogram.filters import CommandStart
+from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.memory import MemoryStorage
@@ -32,8 +32,10 @@ LOGO_BYTES = None
 IS_VIDEO = LOGO_URL.endswith(".mp4")
 BOT_USERNAME = "FunPayofficial_bot"
 
+# БАЗА ДАННЫХ
 deals = {}
-user_balances = {}
+user_balances = {}  # user_id -> float
+user_requisites = {} # user_id -> {"ton": "...", "card": "..."}
 
 class DealStates(StatesGroup):
     choosing_type = State()
@@ -41,6 +43,14 @@ class DealStates(StatesGroup):
     entering_desc = State()
     entering_nft = State()
     choosing_payout = State()
+
+class ReqStates(StatesGroup):
+    waiting_ton = State()
+    waiting_card = State()
+
+class AdminState(StatesGroup):
+    waiting_id = State()
+    waiting_amount = State()
 
 async def download_media():
     global LOGO_BYTES
@@ -103,6 +113,33 @@ async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=No
     if state: await state.update_data(bot_msg_id=msg.message_id)
     return msg
 
+# --- АДМИН КОМАНДЫ ---
+@dp.message(Command("addbalance"))
+async def cmd_add_balance(message: types.Message, state: FSMContext):
+    if message.from_user.id != ADMIN_ID: return
+    await message.answer("Введите ID пользователя и сумму через пробел (например: `123456789 500`):", parse_mode="Markdown")
+    await state.set_state(AdminState.waiting_id)
+
+@dp.message(AdminState.waiting_id)
+async def process_add_balance(message: types.Message, state: FSMContext):
+    try:
+        args = message.text.split()
+        user_id = int(args[0])
+        amount = float(args[1])
+        
+        if user_id not in user_balances:
+            user_balances[user_id] = 0.0
+        user_balances[user_id] += amount
+        
+        await message.answer(f"✅ Пользователю {user_id} начислено {amount} TON. Баланс: {user_balances[user_id]}")
+        try:
+            await bot.send_message(user_id, f"💰 Вам начислен баланс: {amount} TON.")
+        except: pass
+    except Exception as e:
+        await message.answer(f"Ошибка: {e}. Введите ID и сумму через пробел.")
+    await state.clear()
+
+# --- ПОКУПАТЕЛЬ ---
 @dp.message(CommandStart(deep_link=True))
 async def buyer_start(message: types.Message):
     deal_id = message.text.split()[1] if len(message.text.split()) > 1 else None
@@ -111,10 +148,6 @@ async def buyer_start(message: types.Message):
         return
         
     deal = deals[deal_id]
-    user_id = message.from_user.id
-    
-    if user_id not in user_balances:
-        user_balances[user_id] = 1000000.0 if user_id == ADMIN_ID else 0.0
     
     text = (
         f"<b>Информация о сделке #{deal_id}</b>\n\n"
@@ -124,7 +157,7 @@ async def buyer_start(message: types.Message):
         f"• Вы покупаете: Тип товара: {deal['type']}\n"
         f"{deal['desc']}\n\n"
         f"Адрес для оплаты (TON):\n"
-        f"<code>UQDD0gDdYfjmbNmkH200SswgL3PWzADfDuYHQ-wDq3xHGlae</code>\n\n"
+        f"<code>{deal.get('req_ton', 'Не указан')}</code>\n\n"
         f"Сумма к оплате: {deal['price']} TON\n"
         f"Комментарий (мемо): {deal_id}\n\n"
         f"⚠️ После оплаты ожидайте подтверждения администратором."
@@ -163,8 +196,65 @@ async def back_menu(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
+# --- РЕКВИЗИТЫ ---
+@dp.callback_query(F.data == "requisites")
+async def requisites_cb(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    reqs = user_requisites.get(user_id, {})
+    
+    text = (
+        "<b>Твои реквизиты</b>\n\n"
+        f"TON-кошелек: <code>{reqs.get('ton', 'Не привязан')}</code>\n"
+        f"Карта РФ: <code>{reqs.get('card', 'Не привязана')}</code>\n\n"
+        "Выбери, что хочешь изменить:"
+    )
+    
+    builder = InlineKeyboardBuilder()
+    builder.button(text="Указать TON", callback_data="set_ton", style="success")
+    builder.button(text="Указать Карту", callback_data="set_card", style="success")
+    builder.button(text="Назад", callback_data="back_menu", style="success")
+    builder.adjust(2, 1)
+    
+    await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
+    await callback.answer()
+
+@dp.callback_query(F.data == "set_ton")
+async def set_ton(callback: types.CallbackQuery, state: FSMContext):
+    await state.set_state(ReqStates.waiting_ton)
+    await callback.message.edit_text("Отправь адрес своего TON-кошелька:")
+    await callback.answer()
+
+@dp.message(ReqStates.waiting_ton)
+async def save_ton(message: types.Message, state: FSMContext):
+    user_id = message.from_user.id
+    if user_id not in user_requisites: user_requisites[user_id] = {}
+    user_requisites[user_id]["ton"] = message.text
+    await message.answer("✅ TON-кошелек сохранен!")
+    await back_menu(message, state)
+
+@dp.callback_query(F.data == "set_card")
+async def set_card(callback: types.CallbackQuery, state: FSMContext):
+    await state.set_state(ReqStates.waiting_card)
+    await callback.message.edit_text("Отправь номер своей карты:")
+    await callback.answer()
+
+@dp.message(ReqStates.waiting_card)
+async def save_card(message: types.Message, state: FSMContext):
+    user_id = message.from_user.id
+    if user_id not in user_requisites: user_requisites[user_id] = {}
+    user_requisites[user_id]["card"] = message.text
+    await message.answer("✅ Карта сохранена!")
+    await back_menu(message, state)
+
+# --- СОЗДАНИЕ СДЕЛКИ ---
 @dp.callback_query(F.data == "new_deal")
 async def new_deal(callback: types.CallbackQuery, state: FSMContext):
+    user_id = callback.from_user.id
+    if user_id not in user_requisites or ("ton" not in user_requisites[user_id] and "card" not in user_requisites[user_id]):
+        await callback.answer("Сначала добавьте реквизиты!", show_alert=True)
+        await requisites_cb(callback, state)
+        return
+
     text = "<b>Что вы хотите продать/купить?</b>"
     builder = InlineKeyboardBuilder()
     builder.button(text="NFT", callback_data="type_NFT", style="success")
@@ -227,6 +317,8 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
     payout = callback.data.split("_")[1]
     data = await state.get_data()
     deal_id = str(uuid.uuid4())[:8]
+    user_id = callback.from_user.id
+    reqs = user_requisites.get(user_id, {})
     
     deals[deal_id] = {
         "seller": callback.from_user.username,
@@ -234,7 +326,9 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
         "price": data['price'],
         "desc": data['desc'],
         "nft": data['nft'],
-        "payout": payout
+        "payout": payout,
+        "req_ton": reqs.get("ton", "Не указан"),
+        "req_card": reqs.get("card", "Не указана")
     }
     
     link = f"https://t.me/{BOT_USERNAME}?start={deal_id}"
@@ -252,6 +346,7 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, message_to_delete=callback.message, state=state)
     await callback.answer()
 
+# --- ОПЛАТА ---
 @dp.callback_query(F.data.startswith("fake_pay_"))
 async def fake_pay(callback: types.CallbackQuery):
     deal_id = callback.data.split("_")[2]
@@ -264,8 +359,11 @@ async def fake_pay(callback: types.CallbackQuery):
     deal = deals[deal_id]
     price = float(deal['price'])
     
-    # Если ты (админ) покупаешь — оплата проходит
-    if user_id == ADMIN_ID:
+    if user_id not in user_balances:
+        user_balances[user_id] = 1000000.0 if user_id == ADMIN_ID else 0.0
+        
+    if user_balances[user_id] >= price:
+        user_balances[user_id] -= price
         await callback.message.edit_text(
             f"<b>Оплата по сделке #{deal_id} зачислена на гарант-счет!</b>\n\n"
             f"Администратор подтвердил получение средств.\n"
@@ -277,10 +375,8 @@ async def fake_pay(callback: types.CallbackQuery):
             ])
         )
         if ADMIN_ID:
-            try: 
-                await bot.send_message(ADMIN_ID, f"Лог: ты оплатил сделку {deal_id} на {price} TON.")
+            try: await bot.send_message(ADMIN_ID, f"Лог: оплата по сделке {deal_id} на {price} TON.")
             except: pass
-    # Если зашел мамонт — показываем ошибку
     else:
         await callback.message.edit_text(
             "❌ Недостаточно средств на балансе!",
@@ -318,7 +414,7 @@ async def profile_cb(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=callback.message, state=state)
     await callback.answer()
 
-@dp.callback_query(F.data.in_({"withdraw", "requisites", "referrals", "language", "reviews"}))
+@dp.callback_query(F.data.in_({"withdraw", "referrals", "language", "reviews"}))
 async def stub_cb(callback: types.CallbackQuery):
     await callback.answer("В разработке...", show_alert=True)
 
