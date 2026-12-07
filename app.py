@@ -21,7 +21,7 @@ WEBHOOK_HOST = os.getenv("RENDER_EXTERNAL_URL", "https://твой-сайт.onren
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
 
-# Ссылка на файл в твоем репозитории (замени на свой ник и репо)
+# Ссылка на файл в твоем репозитории
 LOGO_URL = os.getenv("LOGO_URL", "https://raw.githubusercontent.com/sava26181-glitch/Ordod/main/ounaq6.mp4")
 
 logging.basicConfig(level=logging.INFO)
@@ -202,7 +202,7 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
 
 # --- ПЕРЕХОД ПОКУПАТЕЛЯ ---
 @dp.message(CommandStart(deep_link=True))
-async def buyer_start(message: types.Message, command: types.CommandStart):
+async def buyer_start(message: types.Message, command):
     deal_id = command.args
     if deal_id not in deals:
         await message.answer("Сделка не найдена.")
@@ -228,7 +228,6 @@ async def buyer_start(message: types.Message, command: types.CommandStart):
     builder.button(text="Оплатить с баланса", callback_data=f"fake_pay_{deal_id}", style="success")
     builder.adjust(1, 1)
     
-    # Тут отправляем без видео, чтобы покупатель четко видел реквизиты
     await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
 # --- ФЕЙКОВАЯ ОПЛАТА ---
@@ -298,6 +297,7 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", 8080)))
     await site.start()
+    print(f"Server started on port {os.getenv('PORT', 8080)}")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
