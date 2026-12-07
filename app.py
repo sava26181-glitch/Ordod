@@ -418,7 +418,7 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
         builder = InlineKeyboardBuilder()
         builder.button(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")
         
-        # Просто отправляем новое сообщение и удаляем старое
+        # Удаляем старое сообщение и шлем новое
         await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
         
         if ADMIN_ID:
