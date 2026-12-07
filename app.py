@@ -16,12 +16,12 @@ from aiogram.webhook.aiohttp_server import SimpleRequestHandler, setup_applicati
 # --- НАСТРОЙКИ ---
 BOT_TOKEN = os.getenv("BOT_TOKEN", "ТВОЙ_ТОКЕН")
 ADMIN_ID = int(os.getenv("ADMIN_ID", "123456789"))
+SUPPORT_USERNAME = "@funpayrnanager" # Изменено по просьбе
 
 WEBHOOK_HOST = os.getenv("RENDER_EXTERNAL_URL", "https://твой-сайт.onrender.com")
 WEBHOOK_PATH = "/webhook"
 WEBHOOK_URL = f"{WEBHOOK_HOST}{WEBHOOK_PATH}"
 
-# Ссылка на файл в твоем репозитории
 LOGO_URL = os.getenv("LOGO_URL", "https://raw.githubusercontent.com/sava26181-glitch/Ordod/main/ounaq6.mp4")
 
 logging.basicConfig(level=logging.INFO)
@@ -30,10 +30,10 @@ dp = Dispatcher(storage=MemoryStorage())
 
 LOGO_BYTES = None
 IS_VIDEO = LOGO_URL.endswith(".mp4")
+BOT_USERNAME = "FunPayofficial_bot" # Будет перезаписано при старте
 
 deals = {}
 
-# --- СОСТОЯНИЯ ---
 class DealStates(StatesGroup):
     choosing_type = State()
     entering_price = State()
@@ -41,7 +41,6 @@ class DealStates(StatesGroup):
     entering_nft = State()
     choosing_payout = State()
 
-# --- СКАЧИВАНИЕ МЕДИА ---
 async def download_media():
     global LOGO_BYTES
     async with aiohttp.ClientSession() as session:
@@ -49,13 +48,9 @@ async def download_media():
             async with session.get(LOGO_URL) as response:
                 if response.status == 200:
                     LOGO_BYTES = await response.read()
-                    logging.info("Медиа успешно загружено.")
-                else:
-                    logging.error(f"Ошибка загрузки медиа: {response.status}")
         except Exception as e:
             logging.error(f"Не удалось скачать медиа: {e}")
 
-# --- КЛАВИАТУРЫ ---
 def main_kb():
     builder = InlineKeyboardBuilder()
     builder.button(text="Создать сделку", callback_data="new_deal", style="success")
@@ -65,7 +60,7 @@ def main_kb():
     builder.button(text="Рефералы", callback_data="referrals", style="success")
     builder.button(text="Язык", callback_data="language", style="success")
     builder.button(text="Отзывы", callback_data="reviews", style="success")
-    builder.button(text="Поддержка", url="https://t.me/funpaymanagerr", style="success")
+    builder.button(text="Поддержка", url=f"https://t.me/{SUPPORT_USERNAME.replace('@', '')}", style="success")
     builder.adjust(1, 1, 2, 2, 1, 1)
     return builder.as_markup()
 
@@ -74,7 +69,6 @@ def cancel_kb():
     builder.button(text="Назад", callback_data="back_menu", style="success")
     return builder.as_markup()
 
-# --- ОТПРАВКА ---
 async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=None):
     if message_to_delete:
         try: await message_to_delete.delete()
@@ -96,7 +90,6 @@ async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=No
             
     return await bot.send_message(chat_id, text, reply_markup=reply_markup, parse_mode="HTML")
 
-# --- МЕНЮ ---
 @dp.message(CommandStart())
 async def start_cmd(message: types.Message):
     text = (
@@ -107,9 +100,10 @@ async def start_cmd(message: types.Message):
         "• Автоматическая проверка оплаты и передачи товара\n"
         "• Система рейтинга покупателей и продавцов\n"
         "• Поддержка 24/7</blockquote>\n\n"
-        "Поддержка: @funpaymanagerr"
+        f"Поддержка: {SUPPORT_USERNAME}"
     )
-    await send_with_media(message.chat.id, text, reply_markup=main_kb(), message_to_delete=message)
+    # Не удаляем сообщение пользователя /start
+    await send_with_media(message.chat.id, text, reply_markup=main_kb())
 
 @dp.callback_query(F.data == "back_menu")
 async def back_menu(callback: types.CallbackQuery, state: FSMContext):
@@ -118,7 +112,6 @@ async def back_menu(callback: types.CallbackQuery, state: FSMContext):
     await send_with_media(callback.message.chat.id, text, reply_markup=main_kb(), message_to_delete=callback.message)
     await callback.answer()
 
-# --- СОЗДАНИЕ СДЕЛКИ ---
 @dp.callback_query(F.data == "new_deal")
 async def new_deal(callback: types.CallbackQuery, state: FSMContext):
     text = "<b>Что вы хотите продать/купить?</b>"
@@ -148,6 +141,7 @@ async def enter_price(message: types.Message, state: FSMContext):
     await state.update_data(price=message.text)
     text = "Введите описание того, что вы продаете/покупаете:"
     await state.set_state(DealStates.entering_desc)
+    # Удаляем сообщение пользователя, чтобы не засорять чат, и отправляем новое
     await send_with_media(message.chat.id, text, reply_markup=cancel_kb(), message_to_delete=message)
 
 @dp.message(DealStates.entering_desc)
@@ -187,20 +181,21 @@ async def choose_payout(callback: types.CallbackQuery, state: FSMContext):
         "payout": payout
     }
     
+    link = f"https://t.me/{BOT_USERNAME}?start={deal_id}"
+    
     text = (
         "<b>Сделка создана!</b>\n\n"
         f"Тип товара: {data['item_type']}\n"
         f"Цена: {data['price']} TON\n"
         f"Описание: {data['desc']}\n\n"
         f"Ссылка для покупателя:\n"
-        f"https://t.me/FunPayofficial_bot?start={deal_id}"
+        f"{link}"
     )
     
     await state.clear()
     await send_with_media(callback.message.chat.id, text, message_to_delete=callback.message)
     await callback.answer()
 
-# --- ПЕРЕХОД ПОКУПАТЕЛЯ ---
 @dp.message(CommandStart(deep_link=True))
 async def buyer_start(message: types.Message, command):
     deal_id = command.args
@@ -228,9 +223,9 @@ async def buyer_start(message: types.Message, command):
     builder.button(text="Оплатить с баланса", callback_data=f"fake_pay_{deal_id}", style="success")
     builder.adjust(1, 1)
     
+    # Здесь тоже не удаляем /start сообщение пользователя
     await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
 
-# --- ФЕЙКОВАЯ ОПЛАТА ---
 @dp.callback_query(F.data.startswith("fake_pay_"))
 async def fake_pay(callback: types.CallbackQuery):
     deal_id = callback.data.split("_")[2]
@@ -262,7 +257,6 @@ async def complete_deal(callback: types.CallbackQuery):
     )
     await callback.answer()
 
-# --- ПРОЧЕЕ ---
 @dp.callback_query(F.data == "profile")
 async def profile_cb(callback: types.CallbackQuery):
     text = (
@@ -280,11 +274,13 @@ async def profile_cb(callback: types.CallbackQuery):
 async def stub_cb(callback: types.CallbackQuery):
     await callback.answer("В разработке...", show_alert=True)
 
-# --- WEBHOOK ---
 async def on_startup(bot: Bot):
+    global BOT_USERNAME
     await download_media()
     await bot.set_webhook(WEBHOOK_URL)
-    print(f"Webhook set to {WEBHOOK_URL}")
+    me = await bot.get_me()
+    BOT_USERNAME = me.username
+    print(f"Webhook set to {WEBHOOK_URL}. Bot: @{BOT_USERNAME}")
 
 async def main():
     dp.startup.register(on_startup)
@@ -297,7 +293,6 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", int(os.getenv("PORT", 8080)))
     await site.start()
-    print(f"Server started on port {os.getenv('PORT', 8080)}")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
