@@ -173,6 +173,12 @@ async def buyer_start(message: types.Message):
     builder.adjust(1, 1)
     
     await message.answer(text, reply_markup=builder.as_markup(), parse_mode="HTML")
+    
+    # Уведомление продавцу о том, что кто-то перешел по ссылке
+    if 'seller_id' in deal:
+        try:
+            await bot.send_message(deal['seller_id'], f"👤 Пользователь @{message.from_user.username} присоединился к сделке #{deal_id}.")
+        except: pass
 
 @dp.message(CommandStart())
 async def start_cmd(message: types.Message, state: FSMContext):
@@ -421,7 +427,7 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
         builder.button(text="Подтвердить передачу", callback_data=f"complete_{deal_id}", style="success")
         
         # Покупателю
-        await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
+        await send_with_media(callback.message.chat.id, text, reply_markup=builder.as_markup(), message_to_delete=callback.message)
         
         # Уведомление продавцу
         if 'seller_id' in deal:
@@ -441,7 +447,7 @@ async def fake_pay(callback: types.CallbackQuery, state: FSMContext):
     else:
         builder = InlineKeyboardBuilder()
         builder.button(text="Написать менеджеру", url=f"https://t.me/{SUPPORT_USERNAME.replace('@', '')}", style="success")
-        await send_with_media(callback.message.chat.id, "❌ Недостаточно средств на балансе!", reply_markup=builder.as_markup(), message_to_delete=callback.message, state=state)
+        await send_with_media(callback.message.chat.id, "❌ Недостаточно средств на балансе!", reply_markup=builder.as_markup(), message_to_delete=callback.message)
         
     await callback.answer()
 
@@ -491,7 +497,6 @@ async def admin_ok(callback: types.CallbackQuery):
             await bot.send_message(deal['seller_id'], f"✅ <b>Сделка #{deal_id} завершена!</b>\n\nСредства зачислены на ваш баланс.")
         except: pass
 
-    # Уведомляем покупателя (если нужно, но у нас покупатель - ты)
     await callback.answer("Сделка подтверждена")
 
 @dp.callback_query(F.data.startswith("admin_no_"))
@@ -500,7 +505,6 @@ async def admin_no(callback: types.CallbackQuery):
     deal_id = callback.data.split("_")[2]
     
     await callback.message.edit_text(f"❌ Вы отклонили сделку #{deal_id}.")
-    # Можно написать продавцу, что предмет не передан
     await callback.answer("Сделка отклонена")
 
 @dp.callback_query(F.data == "profile")
