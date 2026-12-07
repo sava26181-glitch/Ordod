@@ -96,17 +96,28 @@ async def send_with_media(chat_id, text, reply_markup=None, message_to_delete=No
 
     if LOGO_BYTES:
         if IS_VIDEO:
-            video = BufferedInputFile(LOGO_BYTES, filename="logo.mp4")
             try:
-                msg = await bot.send_video(chat_id, video, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                # Отправляем как анимацию для автовоспроизведения
+                msg = await bot.send_animation(
+                    chat_id, 
+                    animation=BufferedInputFile(LOGO_BYTES, filename="logo.mp4"), 
+                    caption=text, 
+                    reply_markup=reply_markup, 
+                    parse_mode="HTML"
+                )
                 if state: await state.update_data(bot_msg_id=msg.message_id)
                 return msg
             except Exception as e:
-                logging.error(f"Ошибка видео: {e}")
+                logging.error(f"Ошибка анимации: {e}")
+                # Фолбэк на обычное видео, если анимация не прошла
+                try:
+                    msg = await bot.send_video(chat_id, video=BufferedInputFile(LOGO_BYTES, filename="logo.mp4"), caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                    if state: await state.update_data(bot_msg_id=msg.message_id)
+                    return msg
+                except: pass
         else:
-            photo = BufferedInputFile(LOGO_BYTES, filename="logo.jpg")
             try:
-                msg = await bot.send_photo(chat_id, photo, caption=text, reply_markup=reply_markup, parse_mode="HTML")
+                msg = await bot.send_photo(chat_id, photo=BufferedInputFile(LOGO_BYTES, filename="logo.jpg"), caption=text, reply_markup=reply_markup, parse_mode="HTML")
                 if state: await state.update_data(bot_msg_id=msg.message_id)
                 return msg
             except Exception as e:
